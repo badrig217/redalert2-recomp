@@ -125,6 +125,7 @@ static int g_bars = 1;                   /* the bars beside a letterboxed pictur
 /* Modern controls (docs/modern-controls.md). The window procedure
  * latches what the game's hooks need from the real mouse messages: */
 static int g_cheats;                       /* cheat hotkeys on (docs/cheats.md), ra2.ini cheats=, on by default */
+static int g_lan_restart;                  /* ask to restart after a LAN game, ra2.ini lanrestart=, on by default */
 static volatile LONG g_modern_controls;  /* opt-in battlefield semantics */
 static volatile LONG g_modern_left_double_click_at;    /* tick of a battlefield double-click */
 static volatile LONG g_modern_left_double_click_shift; /* ... made with Shift held */
@@ -839,6 +840,7 @@ static void settings_save(HWND hw) {
     WritePrivateProfileStringA("present", "buildinfo", ra2_buildinfo ? "1" : "0", g_ini);
     WritePrivateProfileStringA("present", "overlay", ra2_overlay ? "1" : "0", g_ini);
     WritePrivateProfileStringA("present", "cheats", g_cheats ? "1" : "0", g_ini);
+    WritePrivateProfileStringA("present", "lanrestart", g_lan_restart ? "1" : "0", g_ini);
     if (hw && !g_fullscreen && !IsIconic(hw)) {
         RECT r;
         GetWindowRect(hw, &r);
@@ -901,7 +903,7 @@ static int zoom_size(HWND hw, int z2, int* w, int* h) {
 enum { ID_SCALE = 100, ID_BARS = 200, ID_FULL = 300, ID_RES = 400, ID_HDVOX = 500,
        ID_MOD = 600, ID_CONTROLS = 700, ID_CURSOR_LOCK = 710, ID_UI = 800, ID_KEYS = 900, ID_KEYS_RESET = 990,
        ID_ZOOM = 1000, ID_BARS_MODE = 1100, ID_BUILDINFO = 1110, ID_OVERLAY = 1111,
-       ID_CHEATS = 1200 };
+       ID_CHEATS = 1200, ID_LAN_RESTART = 1201 };
 #define MAX_MENU_MODS 64
 
 /* ---- the keybinding page (F10 > Keys) --------------------------------------
@@ -1071,6 +1073,8 @@ static void settings_menu(HWND hw) {             /* at the mouse */
     {   /* cheats.c, docs/cheats.md */
         AppendMenuA(m, MF_STRING | (g_cheats ? MF_CHECKED : 0), ID_CHEATS,
                     "Cheats (Ctrl+Shift+M money, Ctrl+Shift+W win the mission)");
+        AppendMenuA(m, MF_STRING | (g_lan_restart ? MF_CHECKED : 0), ID_LAN_RESTART,
+                    "Offer a restart after a LAN game");
     }
     AppendMenuA(m, MF_SEPARATOR, 0, NULL);
     for (int i = 0; i < NZOOM; i++) {
@@ -1132,6 +1136,7 @@ static void settings_menu(HWND hw) {             /* at the mouse */
     else if (cmd == ID_BUILDINFO) ra2_buildinfo = !ra2_buildinfo;
     else if (cmd == ID_OVERLAY) ra2_overlay = !ra2_overlay;
     else if (cmd == ID_CHEATS) g_cheats = !g_cheats;
+    else if (cmd == ID_LAN_RESTART) g_lan_restart = !g_lan_restart;
     else if (cmd >= ID_MOD && cmd <= ID_MOD + nmods) {
         const char* name = cmd == ID_MOD ? "" : mod_names[cmd - ID_MOD - 1];
         char ask[256];
@@ -1388,6 +1393,43 @@ static void frame_stats(LARGE_INTEGER t0, LARGE_INTEGER t1, LARGE_INTEGER t2) {
 }
 
 
+/* After a LAN game (docs/presenter.md): a second LAN match in the same run of
+ * the game can time out, which CnCNet never meets because its spawner starts
+ * the game afresh for every match. So when a LAN battle is over, the presenter
+ * offers that restart: the same mod and arguments, back at the main menu.
+ * Over means the menus' cursor (the game no longer drawing its own) and the
+ * game's frame count standing still for 3 seconds: the in-game options of a
+ * LAN game show the menus' cursor too, but the game runs on behind them. */
+#define SESSION_LAN 3
+static void lan_restart_check(HWND hw) {
+    static int in_lan;
+    static uint32_t last_frame;
+    static DWORD still_since;
+    if (!g_lan_restart || g_selftest) return;
+    uint32_t session = *(volatile uint32_t*)(uintptr_t)RA2_SESSION_TYPE_VA;
+    uint32_t frame = *(volatile uint32_t*)(uintptr_t)RA2_GAME_FRAME_VA;
+    DWORD now = timeGetTime();
+    if (frame != last_frame) last_frame = frame, still_since = now;
+    if (!host_menu_cursor()) {             /* in a battle */
+        if (session == SESSION_LAN && frame > 0 && !in_lan) {
+            in_lan = 1;
+            fprintf(stderr, "[present] LAN battle: a restart will be offered when it is over\n");
+        }
+        return;
+    }
+    if (!in_lan || now - still_since < 3000) return;
+    in_lan = 0;
+    fprintf(stderr, "[present] LAN battle over: offering a restart\n");
+    if (MessageBoxA(hw, "The LAN game is over. Restart the game now?\n\n"
+                        "Recommended before the next LAN match: without a restart, a second match "
+                        "in the same run can time out. Everyone in the next match should restart.\n\n"
+                        "(F10 > Offer a restart after a LAN game turns this question off.)",
+                    RA2_TITLE " (recomp)", MB_YESNO | MB_ICONQUESTION | MB_TOPMOST) == IDYES) {
+        settings_save(hw);
+        mods_restart_with(mods_active());   /* the same mod, the same arguments */
+    }
+}
+
 static DWORD WINAPI present_thread(LPVOID arg) {
     /* On the heap, not in the exe's image: two of these made it end above
      * 0x77000000, where Windows puts the 32-bit ntdll.dll, and Windows then
@@ -1463,6 +1505,7 @@ static DWORD WINAPI present_thread(LPVOID arg) {
         }
         update_cursor(hw);
         update_clip(hw);                   /* a battle starting or ending, the window moved */
+        lan_restart_check(hw);
         /* The copy holds the primary's lock (4.6 ms at 1352x845 on a Mac), and
          * the game waits on that lock to draw: copying as fast as the loop ran
          * (97 a second, where vsync did not hold it back) kept the game at half
@@ -1650,6 +1693,7 @@ void present_start(int mode, int fullscreen) {
     g_cursor_lock = !_stricmp(v, "on") || !strcmp(v, "1") ? 1 : !_stricmp(v, "off") || !strcmp(v, "0") ? 0 : -1;
     input_keys_load(g_ini);
     g_cheats = GetPrivateProfileIntA("present", "cheats", 1, g_ini) != 0;
+    g_lan_restart = GetPrivateProfileIntA("present", "lanrestart", 1, g_ini) != 0;
     if (!battleinfo_cmdline()) {            /* --healthbars, --buildinfo or --overlay win */
         GetPrivateProfileStringA("present", "healthbars", "selected", v, sizeof v, g_ini);
         ra2_healthbars = battleinfo_bars_from_name(v) >= 0 ? battleinfo_bars_from_name(v) : 0;
