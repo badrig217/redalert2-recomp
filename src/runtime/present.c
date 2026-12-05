@@ -42,6 +42,7 @@ int host_frame_hd(uint32_t* out, int maxw, int maxh, int* w, int* h);   /* host.
 int host_frame_overlay(uint32_t* base, uint32_t* ov, int maxw, int maxh, int* w, int* h,
                        int* dx, int* dy, int* dw, int* dh);   /* host.c: 1x base + 2x overlay */
 HCURSOR host_menu_cursor(void);   /* host.c: the game's cursor, NULL while it draws its own */
+long host_timer_ticks_made_up(void);   /* host.c: late game-timer callbacks made up (frame stats) */
 HWND host_game_focus(void);       /* host.c: under Wine, the window the game gave the focus */
 long host_frame_count(void);      /* host.c: blits into the primary so far */
 int  host_under_wine(void);       /* host.c */
@@ -1387,8 +1388,9 @@ static void frame_stats(LARGE_INTEGER t0, LARGE_INTEGER t1, LARGE_INTEGER t2) {
     if (t2.QuadPart - start.QuadPart < 2 * hz.QuadPart) return;
     double s = (double)(t2.QuadPart - start.QuadPart) / hz.QuadPart;
     /* the game's count starts again with each game: none counted across that */
-    fprintf(stderr, "[present] %.1f pictures/s (copy %.1f ms, draw %.1f ms), game %.1f frames/s\n", n / s,
-            1000.0 * copy / hz.QuadPart / n, 1000.0 * drawn / hz.QuadPart / n, game >= game0 ? (game - game0) / s : 0.0);
+    fprintf(stderr, "[present] %.1f pictures/s (copy %.1f ms, draw %.1f ms), game %.1f frames/s, %ld late timer ticks made up\n",
+            n / s, 1000.0 * copy / hz.QuadPart / n, 1000.0 * drawn / hz.QuadPart / n,
+            game >= game0 ? (game - game0) / s : 0.0, host_timer_ticks_made_up());
     game0 = game, start = t2, copy = drawn = 0, n = 0;
 }
 

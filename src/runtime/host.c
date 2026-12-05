@@ -1322,19 +1322,52 @@ static void shim_DialogBoxParamA(void) {
  * callback simply runs on to its end on its own thread. Here each timer
  * counts its callbacks in flight, and timeKillEvent returns once they are
  * done, with the machine given up while it waits. */
+/*
+ * Late ticks. The game keeps its time with a periodic timer, 60 a second,
+ * whose callback counts ticks (the engine's WinTimerClass); its frame limiter
+ * waits for that count. Here the callback runs only once the game's thread
+ * gives up the machine, and in a big fight that thread can run lifted code for
+ * longer than a period without a native call. winmm calls a periodic callback
+ * on one thread and skips the periods it missed meanwhile, so ticks were lost:
+ * the game took less time to have passed than had, and waited longer for its
+ * next frame. At a game speed of several ticks a frame (medium) fights went
+ * sluggish; at fast, one tick a frame, the wait was too short to notice. So a
+ * periodic callback that comes late is run once for each period missed, up to
+ * TIMER_CATCHUP; a longer stall (loading) is not made up, so time never jumps.
+ */
 #define MAX_TIMERS 32
-static struct { uint32_t proc, user; volatile UINT id; volatile LONG inflight; volatile DWORD in_thread; } g_timers[MAX_TIMERS];
+#define TIMER_CATCHUP 8
+static struct {
+    uint32_t proc, user;
+    volatile UINT id;
+    volatile LONG inflight;
+    volatile DWORD in_thread;
+    UINT period;              /* ms, for TIME_PERIODIC; 0 for a one-shot */
+    DWORD t0, done;           /* when it was set; the callbacks run since */
+} g_timers[MAX_TIMERS];
+static volatile LONG g_ticks_made_up;
 
 static void CALLBACK timer_tramp(UINT id, UINT msg, DWORD_PTR user, DWORD_PTR d1, DWORD_PTR d2) {
     int i = (int)user;
     InterlockedIncrement(&g_timers[i].inflight);
     if (g_timers[i].proc) {
+        int runs = 1;
+        if (g_timers[i].period) {             /* winmm runs one timer's callbacks one at a time */
+            DWORD due = (timeGetTime() - g_timers[i].t0) / g_timers[i].period;
+            LONG behind = (LONG)(due - g_timers[i].done);
+            if (behind > TIMER_CATCHUP) g_timers[i].done = due - TIMER_CATCHUP, behind = TIMER_CATCHUP;
+            if (behind > 1) runs = (int)behind, InterlockedExchangeAdd(&g_ticks_made_up, behind - 1);
+        }
         g_timers[i].in_thread = GetCurrentThreadId();
-        ((LPTIMECALLBACK)(uintptr_t)g_timers[i].proc)(id, msg, g_timers[i].user, d1, d2);   /* the guest's */
+        for (int r = 0; r < runs && g_timers[i].proc; r++, g_timers[i].done++)
+            ((LPTIMECALLBACK)(uintptr_t)g_timers[i].proc)(id, msg, g_timers[i].user, d1, d2);   /* the guest's */
         g_timers[i].in_thread = 0;
     }
     InterlockedDecrement(&g_timers[i].inflight);
 }
+
+/* How many late timer callbacks were made up since the last call (frame stats). */
+long host_timer_ticks_made_up(void) { return InterlockedExchange(&g_ticks_made_up, 0); }
 
 int host_guest_timer_busy(void) {
     DWORD me = GetCurrentThreadId();
@@ -1353,6 +1386,8 @@ static void shim_timeSetEvent(void) {
         g_eax = timeSetEvent(ARG(0), ARG(1), (LPTIMECALLBACK)(uintptr_t)ARG(2), ARG(3), flags);
     } else {
         g_timers[i].proc = ARG(2), g_timers[i].user = ARG(3);
+        g_timers[i].period = (flags & TIME_PERIODIC) ? ARG(0) : 0;
+        g_timers[i].t0 = timeGetTime(), g_timers[i].done = 0;
         g_eax = g_timers[i].id = timeSetEvent(ARG(0), ARG(1), timer_tramp, (DWORD_PTR)i, flags);
         if (!g_eax) g_timers[i].proc = 0;
     }
