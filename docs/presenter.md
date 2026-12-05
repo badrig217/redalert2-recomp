@@ -97,6 +97,14 @@ A `--scale` or `--fullscreen` on the command line wins over the file.
   that is below 800x600 or above 4096x2160). The screen is the monitor the
   window is on, also when windowed. The menu writes the same
   `[Video] ScreenWidth`/`ScreenHeight` and options as *Game resolution*.
+- **Restart after a LAN game** (`lanrestart=0|1`, on by default): when a LAN
+  battle is over, the presenter asks whether to restart the game (the same mod
+  and arguments, back at the main menu). A second LAN match in the same run of
+  the game can time out; CnCNet never meets that, because its spawner starts
+  the game afresh for every match. Over means the menus' cursor and the game's
+  frame count standing still for 3 seconds (the in-game options of a LAN game
+  show the menus' cursor too, but the game runs on behind them). The log says
+  `[present] LAN battle over: offering a restart`. Windows only.
 - **Cheats** (`cheats=0|1`): Ctrl+Shift+M for money, Ctrl+Shift+W to win a
   campaign mission, on by default ([cheats.md](cheats.md)).
 - While the menu is open the picture holds still (the menu runs its own
