@@ -24,6 +24,14 @@ This fork (badrig217/redalert2-recomp) has everything in 0.1.4, and also:
 - F10 > Zoom: 1x, 1.5x and 2x presets (#51, by @twessman-9).
 - F10 > Battle info: a clock, FPS and APM line (#57, by @twessman-9).
 
+### Fixed
+- Windows: battles at a medium game speed no longer go sluggish. The game's
+  60-a-second timer callback waits for the game's thread, and in a big fight it
+  missed periods, which Windows does not make up: the game counted less time
+  than had passed and waited longer for its next frame. A late periodic
+  callback now runs once for each period it missed (up to 8). The frame stats
+  line (`RA2_FRAME_STATS=1`) counts the ticks made up.
+
 ### Changed
 - The installer and the Linux install script fetch this fork.
 - CI: the installer workflow runs here on Node 24 actions; a release goes
