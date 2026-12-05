@@ -29,6 +29,13 @@ This fork (badrig217/redalert2-recomp) has everything in 0.1.4, and also:
   (`lanrestart=0` or F10 turns it off).
 
 ### Fixed
+- Battle menus (pause, load, save, options) on screens larger than 1024x768,
+  both games: their art (856x736, made for 1024x768) was drawn at the top left
+  while their controls sit in an 800x600 box centred on the screen, so the list
+  and labels drifted off it; the art now goes where a centred 1024x768 screen
+  puts it. And the strip along the bottom of those menus stopped at 856 pixels
+  with a gap of black before its end cap; it now runs to the cap.
+  `run_lift.py` BATTLE_MENU, for every host.
 - Windows: battles at a medium game speed no longer go sluggish. The game's
   60-a-second timer callback waits for the game's thread, and in a big fight it
   missed periods, which Windows does not make up: the game counted less time
