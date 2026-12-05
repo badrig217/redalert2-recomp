@@ -23,7 +23,6 @@ This fork (badrig217/redalert2-recomp) has everything in 0.1.4, and also:
   @twessman-9).
 - F10 > Zoom: 1x, 1.5x and 2x presets (#51, by @twessman-9).
 - F10 > Battle info: a clock, FPS and APM line (#57, by @twessman-9).
-
 - Windows: after a LAN game, an offer to restart the game before the next
   match, against the second LAN match in the same run timing out
   (`lanrestart=0` or F10 turns it off).
