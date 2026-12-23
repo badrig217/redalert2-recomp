@@ -23,12 +23,32 @@ This fork (badrig217/redalert2-recomp) has everything in 0.1.4, and also:
   @twessman-9).
 - F10 > Zoom: 1x, 1.5x and 2x presets (#51, by @twessman-9).
 - F10 > Battle info: a clock, FPS and APM line (#57, by @twessman-9).
-
 - Windows: after a LAN game, an offer to restart the game before the next
   match, against the second LAN match in the same run timing out
   (`lanrestart=0` or F10 turns it off).
 
 ### Fixed
+- Saves that froze on load at 100% CPU: the aircraft tracker kept dead
+  aircraft (a bug in the original games), a save wrote them, and loading it
+  looped on pointers to nothing. Remove now clears every region, the tracker
+  is cleaned before a save and after a load, and a pointer that names nothing
+  becomes NULL with a `[savefix]` log line. Both games, every host
+  (sp00nznet/redalert2-recomp#73, by @GatoHusmeador).
+- Loading a big save is much faster: the old-pointer table is no longer
+  sorted again in full for every infantry; only the pairs added since the
+  last sort are, then merged (162 s to 4 s for a large Yuri's Revenge save).
+  Both games, every host (sp00nznet/redalert2-recomp#74, by @GatoHusmeador).
+- Windows: Red Alert 2's Options screen lists the high resolutions too
+  (`[Video] AllowHiResModes`) and the INI's own size, so a visit there no
+  longer resets the resolution to 1024x768 (sp00nznet/redalert2-recomp#80).
+- Battle menus (pause, load, save, options) on screens larger than 1024x768,
+  both games: their art (856x736, made for 1024x768) was drawn at the top left
+  while their controls sit in an 800x600 box centred on the screen, so the list
+  and labels drifted off it; the art now goes where a centred 1024x768 screen
+  puts it. And the strip along the bottom of those menus stopped at 856 pixels
+  with a gap of black before its end cap; it now runs to the cap.
+  `run_lift.py` BATTLE_MENU, for every host; the battle's bottom bar with its
+  buttons put away too (sp00nznet/redalert2-recomp#68, by @GatoHusmeador).
 - Windows: battles at a medium game speed no longer go sluggish. The game's
   60-a-second timer callback waits for the game's thread, and in a big fight it
   missed periods, which Windows does not make up: the game counted less time

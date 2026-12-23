@@ -769,6 +769,168 @@ def battle_info_patches(target, code, cs):
     return out
 
 
+# Saves that never finish loading (src/runtime/aircraft_tracker.c). The
+# aircraft tracker, 400 lists of aircraft by region of the map, keeps dead
+# aircraft: its Remove looks only in the region the aircraft is in now (a bug
+# in the original games, Ares's "Aircraft Partitioner Crash"). A save writes
+# them, and on loading the pointer-fixing pass (SwizzleManagerClass) finds no
+# object saved at that address, and divides by zero to crash on purpose; in
+# the lift that divide gives 0 and the pass loops forever.
+#   remove: Remove's first instruction (sub esp, 8; the aircraft at [esp+0xC])
+#   save:   the `mov ecx, <tracker>` before the tracker's Save call
+#   loaded: the pointer-fixing call at the end of a load, once every pointer
+#           points at the loaded objects
+#   miss:   the deliberate divide by zero's first instruction, in the walk
+#           that pairs each saved pointer (edi: old value, field to fix; ebp:
+#           how many are left) with what it now is
+#   walk:   the `dec ebx` of that walk's inner loop, which steps through the
+#           saved objects (ecx; ebx: how many are left) while the pointer is
+#           larger: one larger than every saved object ran off the table's end
+AIRCRAFT_TRACKER = {
+    'gamemd': dict(tracker=0x00887888, aircraft=0x00A8E390, remove=0x004135D0, save=0x0067E33F,
+                   loaded=0x0067E680, miss=0x006CF3CF, next=0x006CF3E5, walk=0x006CF3C6),
+    'game': dict(tracker=0x00839EA0, aircraft=0x00A40398, remove=0x00413310, save=0x0065678B,
+                 loaded=0x00656AD0, miss=0x0069FCAF, next=0x0069FCC5, walk=0x0069FCA6),
+}
+
+
+def aircraft_tracker_patches(target):
+    t = AIRCRAFT_TRACKER[target]
+    clean = ('{ extern void ra2_tracker_clean(uint32_t, uint32_t, const char *); '
+             'ra2_tracker_clean(0x%08Xu, 0x%08Xu, "%%s"); } '
+             '/* aircraft tracker: only live aircraft (run_lift.py AIRCRAFT_TRACKER) */') % (t['tracker'], t['aircraft'])
+    miss = ('{ extern void ra2_swizzle_miss(uint32_t, uint32_t); ra2_swizzle_miss(eax, MEM32(edi + 4)); } '
+            'MEM32(MEM32(edi + 4)) = 0; edi += 8; ebp -= 1; goto L_%08X;') % t['next']
+    return {
+        t['remove']: (
+            '{ extern void ra2_tracker_forget(uint32_t, uint32_t); ra2_tracker_forget(ecx, MEM32(esp + 0xC)); } '
+            '/* aircraft tracker: Remove from every region (run_lift.py AIRCRAFT_TRACKER) */'),
+        t['save']: clean % 'before a save',
+        t['loaded']: clean % 'after a load',
+        t['miss']: '@replace:{ %s } /* a saved pointer that names nothing: NULL, not the deliberate divide by zero ' \
+                   '(run_lift.py AIRCRAFT_TRACKER) */' % miss,
+        t['walk']: 'if ((int32_t)ebx <= 0) { ecx -= 8; ebx += 1; %s } /* a saved pointer past every saved object ' \
+                   '(run_lift.py AIRCRAFT_TRACKER) */' % miss,
+    }
+
+
+# The sort a load's old-pointer lookups do (DynamicVectorClass::Find on an
+# unsorted vector): qsort of (old address, object) pairs, run again for every
+# infantry a save holds. ra2_sort_pairs (src/runtime/pointer_sort.c) sorts only
+# what was added since and merges it in.
+POINTER_SORT = {'gamemd': 0x0041C5B0, 'game': 0x0041B9B0}
+
+
+def pointer_sort_patches(target):
+    return {POINTER_SORT[target]: (
+        '@replace:{ extern void ra2_sort_pairs(uint32_t, uint32_t); ra2_sort_pairs(MEM32(esp), MEM32(esp + 4)); } '
+        '/* sort only the new pairs (run_lift.py POINTER_SORT) */')}
+
+
+# Battle menus (pause, load, save, options) on a screen larger than 1024x768.
+# The game lays out their controls as an 800x600 box centred on the screen,
+# but draws their background art (BKGDLG.SHP, 856x736: what a 1024x768
+# screen leaves beside the sidebar) at the top left: the rectangle the menu
+# layout stores (Yuri's Revenge 0x0072FC60 into 0x00B0FC30, Red Alert 2
+# 0x006F4C90 into 0x00AC11D4) is {0, 0, w, h}, read each time the menu is
+# drawn. At 1024x768 the two agree; on a larger screen the list and labels
+# drift off the art. The art goes where a 1024x768 screen centred on this one
+# would put it. The patch goes after the store; the screen's width is in edi
+# and its height at [esp+0x10], as the layout keeps them.
+#
+# And the strip along the bottom of those menus is LSPACER.SHP drawn once at
+# its own width (856) from the left edge, then the end cap: past 1024 wide
+# there is a gap of black between them. With no buttons on it (the menus'
+# strip, not the battle's), more copies go right to left up to the cap, then
+# the first again over their left ends (the shape's left end is a cap of its
+# own; its right end runs plain). The patch goes after the call that draws
+# the first, where Yuri's Revenge's call takes 14 arguments and Red Alert
+# 2's 13; the point it is drawn at is [esp+0x10], the flag for "no buttons"
+# [esp+0x3C] (zero).
+BATTLE_MENU = {
+    'gamemd': dict(store=0x0072FCB5, draw=0x0072F8B0, lspacer=0x00B0FA3C, lspacer_rect=0x00B0FC5C,
+                   cap_rect=0x00B0FC64, convert=0x00B0FBE8, call='BSurface__constructor_004AED70', args=14),
+    'game': dict(store=0x006F4CE8, draw=0x006F49AA, lspacer=0x00AC1048, lspacer_rect=0x00AC1200,
+                 cap_rect=0x00AC1208, convert=0x00AC11A4, call='BSurface__constructor_0049EEA0', args=13),
+}
+
+
+def battle_menu_patches(target):
+    t = BATTLE_MENU[target]
+    # the arguments as the game pushes them: zeros, 1000 (0x3E8), zeros, 0x400,
+    # the clip rectangle, the point, 0, the shape (the 14-argument call has one
+    # more zero in front)
+    pushes = 'PUSH32(esp, 0); ' * (t['args'] - 9) + 'PUSH32(esp, 0x3E8u); PUSH32(esp, 0); PUSH32(esp, 0); PUSH32(esp, 0); '
+    clip, point = (0x3C, 0x38) if t['args'] == 14 else (0x38, 0x34)
+    return {
+        t['store']: (
+            'if (eax) { int32_t _w = (int32_t)edi, _h = (int32_t)MEM32(esp + 0x10); '
+            'MEM32(eax) = (uint32_t)(_w > 1024 ? (_w - 1024) / 2 : 0); MEM32(eax + 4) = (uint32_t)(_h > 768 ? (_h - 768) / 2 : 0); } '
+            '/* remaster: the battle menus\' art centred with their controls (run_lift.py BATTLE_MENU) */'),
+        t['draw']: (
+            'RECOMP_FLAGS_IN(); '
+            'if (!MEM8(esp + 0x3C) && MEM32(0x%(lr)08Xu) && MEM32(0x%(cr)08Xu) && MEM32(0x%(ls)08Xu)) { '
+            'uint32_t _sa = eax, _sc = ecx, _sd = edx; '
+            'int _w = (int16_t)MEM16(MEM32(0x%(ls)08Xu) + 2), _x0 = (int)MEM32(MEM32(0x%(lr)08Xu)), _end = (int)MEM32(MEM32(0x%(cr)08Xu)); '
+            'int _xs[24], _n = 0; '
+            'if (_w > 64) for (int _x = _end - _w; _x > _x0 && _n < 23; _x -= _w - 32) _xs[_n++] = _x; '
+            'if (_n) _xs[_n++] = _x0; '
+            'for (int _i = 0; _i < _n; _i++) { MEM32(esp + 0x10) = (uint32_t)_xs[_i]; '
+            '%(pushes)s'
+            'eax = esp + 0x%(clip)Xu; PUSH32(esp, 0x400u); ecx = esp + 0x%(point)Xu; '
+            'PUSH32(esp, eax); PUSH32(esp, ecx); PUSH32(esp, 0); PUSH32(esp, MEM32(0x%(ls)08Xu)); '
+            'edx = MEM32(0x%(cv)08Xu); ecx = esi; RECOMP_CALL(%(call)s); RECOMP_FLAGS_IN(); } '
+            'eax = _sa, ecx = _sc, edx = _sd; } '
+            '/* remaster: the battle menus\' bottom strip to its end cap (run_lift.py BATTLE_MENU) */'
+        ) % dict(lr=t['lspacer_rect'], cr=t['cap_rect'], ls=t['lspacer'], cv=t['convert'], pushes=pushes,
+                 clip=clip, point=point, call=t['call']),
+    }
+
+
+# The battle's own bottom strip has the same gap. With its buttons put away
+# the bar is LSPACER drawn once from the left edge, then the end cap moved to
+# the right; past 1024 wide black lay between them. The same copies, right to
+# left up to the cap. The patch goes after the call that draws the first
+# (ecx the surface, edi as the game has it); the bar object is [esp+0x10],
+# its "buttons out" flag at flag_off, the point [esp+0x14] and the clip
+# rectangle [esp+0x2C], cut to the first copy's width ([esp+0x34]): the copies
+# get the surface's ([esp+0x24]). The battle passes 0 where the menus pass 0x400.
+BATTLE_BAR = {
+    'gamemd': dict(draw=0x006D0C5F, flag_off=0x5544, lspacer=0x00B0FA3C, lspacer_rect=0x00B0FC58,
+                   cap_rect=0x00B0FC64, convert=0x0087F6CC, call='BSurface__constructor_004AED70', args=14),
+    'game': dict(draw=0x006A150D, flag_off=0x4F14, lspacer=0x00AC1048, lspacer_rect=0x00AC11FC,
+                 cap_rect=0x00AC1208, convert=0x008323CC, call='BSurface__constructor_0049EEA0', args=13),
+}
+
+
+def battle_bar_patches(target):
+    t = BATTLE_BAR[target]
+    zeros = t['args'] - 9                     # 0s before 1000 (0x3E8)
+    pushes = 'PUSH32(esp, 0); ' * zeros + 'PUSH32(esp, 0x3E8u); PUSH32(esp, 0); PUSH32(esp, 0); PUSH32(esp, 0); '
+    clip = 0x2C + 4 * (zeros + 4)             # after those pushes
+    point = 0x14 + 4 * (zeros + 5)            # after one more
+    return {
+        t['draw']: (
+            'RECOMP_FLAGS_IN(); '
+            'if (MEM32(esp + 0x10) && !MEM8(MEM32(esp + 0x10) + 0x%(fo)Xu) && MEM32(0x%(lr)08Xu) && MEM32(0x%(cr)08Xu) && MEM32(0x%(ls)08Xu)) { '
+            'uint32_t _sa = eax, _sc = ecx, _sd = edx, _p = MEM32(esp + 0x14), _cw = MEM32(esp + 0x34); '
+            'MEM32(esp + 0x34) = MEM32(esp + 0x24); '
+            'int _w = (int16_t)MEM16(MEM32(0x%(ls)08Xu) + 2), _x0 = (int)MEM32(MEM32(0x%(lr)08Xu)), _end = (int)MEM32(MEM32(0x%(cr)08Xu)); '
+            'int _xs[24], _n = 0; '
+            'if (_w > 64) for (int _x = _end - _w; _x > _x0 && _n < 23; _x -= _w - 32) _xs[_n++] = _x; '
+            'if (_n) _xs[_n++] = _x0; '
+            'for (int _i = 0; _i < _n; _i++) { MEM32(esp + 0x14) = (uint32_t)_xs[_i]; '
+            '%(pushes)s'
+            'eax = esp + 0x%(clip)Xu; PUSH32(esp, 0); ecx = esp + 0x%(point)Xu; '
+            'PUSH32(esp, eax); PUSH32(esp, ecx); PUSH32(esp, 0); PUSH32(esp, MEM32(0x%(ls)08Xu)); '
+            'edx = MEM32(0x%(cv)08Xu); ecx = edi; RECOMP_CALL(%(call)s); RECOMP_FLAGS_IN(); } '
+            'MEM32(esp + 0x14) = _p, MEM32(esp + 0x34) = _cw; eax = _sa, ecx = _sc, edx = _sd; } '
+            '/* remaster: the battle bar\'s strip to its end cap (run_lift.py BATTLE_BAR) */'
+        ) % dict(fo=t['flag_off'], lr=t['lspacer_rect'], cr=t['cap_rect'], ls=t['lspacer'], cv=t['convert'],
+                 pushes=pushes, clip=clip, point=point, call=t['call']),
+    }
+
+
 def apply_patches(body, patches):
     """Add each patch's C after the line that lifts its instruction."""
     for va, c in patches.items():
@@ -806,7 +968,9 @@ def targets():
                                                  **modern_controls_patches('gamemd'), **queue_five_patches('gamemd'), **orders_patches('gamemd'), **grid_keys_patches('gamemd'),
                                                  **clip_line_patches('gamemd'), **launcher_patches('gamemd'),
                                                  **view_clamp_patches('gamemd'),
-                                                 **ui_scale_patches('gamemd'),
+                                                 **ui_scale_patches('gamemd'), **pointer_sort_patches('gamemd'),
+                                                 **battle_menu_patches('gamemd'), **battle_bar_patches('gamemd'),
+                                                 **aircraft_tracker_patches('gamemd'),
                                                  **battle_info_patches('gamemd', code, cs),
                                                  **bsurface_fast_patches('gamemd'),
                                                  **cheat_patches('gamemd')}),
@@ -826,7 +990,9 @@ def targets():
                                                **modern_controls_patches('game'), **queue_five_patches('game'), **orders_patches('game'), **grid_keys_patches('game'),
                                                **clip_line_patches('game'), **launcher_patches('game'),
                                                **view_clamp_patches('game'),
-                                               **ui_scale_patches('game'),
+                                               **ui_scale_patches('game'), **pointer_sort_patches('game'),
+                                               **battle_menu_patches('game'), **battle_bar_patches('game'),
+                                               **aircraft_tracker_patches('game'),
                                                **battle_info_patches('game', code, cs),
                                                **bsurface_fast_patches('game'),
                                                **cheat_patches('game')}),
